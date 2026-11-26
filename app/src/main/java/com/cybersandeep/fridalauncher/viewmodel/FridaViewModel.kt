@@ -1,14 +1,13 @@
 package com.cybersandeep.fridalauncher.viewmodel
 
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.cybersandeep.fridalauncher.utils.FridaUtils
-import com.cybersandeep.fridalauncher.utils.FridaUtils.FridaRelease
 import kotlinx.coroutines.launch
-import java.io.File
 
 class FridaViewModel : ViewModel() {
 
@@ -34,20 +33,14 @@ class FridaViewModel : ViewModel() {
     private val _installedVersion = MutableLiveData<String>()
     val installedVersion: LiveData<String> = _installedVersion
 
-    private val _availableReleases = MutableLiveData<List<FridaRelease>>()
-    val availableReleases: LiveData<List<FridaRelease>> = _availableReleases
-
-    private val _selectedVersion = MutableLiveData<String>()
-    val selectedVersion: LiveData<String> = _selectedVersion
-
-    private val _isCustomVersion = MutableLiveData<Boolean>()
-    val isCustomVersion: LiveData<Boolean> = _isCustomVersion
-
-    private val _selectedArchitecture = MutableLiveData<String>()
+    private val _selectedFileLabel = MutableLiveData<String>()
+    val selectedFileLabel: LiveData<String> = _selectedFileLabel
 
     private val _lastCustomFlags = MutableLiveData<String>()
     val lastCustomFlags: LiveData<String> = _lastCustomFlags
-    val selectedArchitecture: LiveData<String> = _selectedArchitecture
+
+    private var pendingFileUri: Uri? = null
+    private var pendingFileName: String? = null
 
     private val _rootAccessStatus = MutableLiveData<RootStatus>()
     val rootAccessStatus: LiveData<RootStatus> = _rootAccessStatus
@@ -58,8 +51,7 @@ class FridaViewModel : ViewModel() {
         _isLoading.value = false
         _rootAccessStatus.value = RootStatus.UNKNOWN
         _installedVersion.value = "Unknown"
-        _selectedArchitecture.value = FridaUtils.getDeviceArchitecture()
-        _isCustomVersion.value = false
+        _selectedFileLabel.value = "No file selected"
     }
 
     fun checkStatus() {
@@ -98,109 +90,50 @@ class FridaViewModel : ViewModel() {
         }
     }
 
-    fun loadAvailableReleases() {
-        viewModelScope.launch {
-            _isLoading.value = true
-            _statusMessage.value = "Loading available Frida releases..."
-
-            try {
-                val releases = FridaUtils.getAvailableFridaReleases()
-                _availableReleases.value = releases
-
-                if (releases.isNotEmpty()) {
-                    _selectedVersion.value = releases.first().version
-                    _statusMessage.value = "Loaded ${releases.size} Frida releases"
-                } else {
-                    _statusMessage.value = "No Frida releases found"
-                }
-            } catch (e: Exception) {
-                _statusMessage.value = "Error loading releases: ${e.message}"
-            } finally {
-                _isLoading.value = false
-            }
-        }
+    fun hasPendingLocalFile(): Boolean {
+        return pendingFileUri != null
     }
 
-    fun setSelectedVersion(version: String) {
-        _selectedVersion.value = version
-        _isCustomVersion.value = false
+    fun setPendingLocalFile(uri: Uri, displayName: String) {
+        pendingFileUri = uri
+        pendingFileName = displayName
+        _selectedFileLabel.value = displayName
+        _statusMessage.value = "Selected local file: $displayName"
     }
 
-    fun setCustomVersion(version: String) {
-        if (!FridaUtils.isValidVersionFormat(version)) {
-            _statusMessage.value = "Invalid version format. Use format like: 16.5.9"
+    fun installPendingLocalFile(context: Context) {
+        val uri = pendingFileUri
+        val displayName = pendingFileName
+        if (uri == null || displayName.isNullOrBlank()) {
+            _statusMessage.value = "Choose a Frida server file first"
             return
         }
-        _selectedVersion.value = version
-        _isCustomVersion.value = true
-        _statusMessage.value = "Custom version set: $version"
-    }
 
-    fun isUsingCustomVersion(): Boolean {
-        return _isCustomVersion.value == true
-    }
-
-    fun setSelectedArchitecture(architecture: String) {
-        _selectedArchitecture.value = architecture
-    }
-
-    fun downloadAndInstallFridaServer(context: Context) {
         viewModelScope.launch {
             _isLoading.value = true
-
-            val version = _selectedVersion.value
-            val architecture = _selectedArchitecture.value
-
-            if (version == null || architecture == null) {
-                _statusMessage.value = "No version or architecture selected"
-                _isLoading.value = false
-                return@launch
-            }
-
-            _statusMessage.value = "Fetching Frida server $version for $architecture..."
+            _statusMessage.value = "Reading $displayName..."
 
             try {
-                val url = FridaUtils.getFridaServerUrl(version, architecture)
-
-                if (url == null) {
-                    _statusMessage.value = "Failed to get Frida server URL for $version ($architecture)"
-                    _isLoading.value = false
-                    return@launch
+                if (FridaUtils.isFridaServerRunning()) {
+                    _statusMessage.value = "Stopping the running server before replacing it..."
+                    FridaUtils.stopFridaServer()
+                    _isServerRunning.value = false
                 }
 
-                _statusMessage.value = "Downloading Frida server $version..."
+                val imported = FridaUtils.importLocalFridaFile(context, uri, displayName)
+                _statusMessage.value = "Installing ${imported.versionLabel}..."
 
-                val fridaFile: File?
-                try {
-                    fridaFile = FridaUtils.downloadFridaServerFromUrl(context, url)
-
-                    if (fridaFile == null) {
-                        _statusMessage.value = "Failed to download Frida server"
-                        _isLoading.value = false
-                        return@launch
-                    }
-                } catch (e: Exception) {
-                    _statusMessage.value = "Error: ${e.message}"
-                    _isLoading.value = false
-                    return@launch
+                FridaUtils.installFridaServer(imported.file, imported.versionLabel)
+                if (imported.file.exists()) {
+                    imported.file.delete()
                 }
 
-                _statusMessage.value = "Installing Frida server $version..."
-
-                val isInstalled = FridaUtils.installFridaServer(fridaFile, version)
-
-                if (isInstalled) {
-                    _statusMessage.value = "Frida server $version installed successfully"
-                    _isServerInstalled.value = true
-                    _installedVersion.value = version ?: "Unknown"
-                } else {
-                    _statusMessage.value = "Failed to install Frida server"
-                }
-
-                cleanupDownloadedFile(fridaFile)
-
+                _statusMessage.value = "Frida server ${imported.versionLabel} installed. Tap Start to run it."
+                _isServerInstalled.value = true
+                _installedVersion.value = imported.versionLabel
+                _isServerRunning.value = false
             } catch (e: Exception) {
-                _statusMessage.value = "Error installing Frida server: ${e.message}"
+                _statusMessage.value = "Could not use that file: ${e.message}"
             } finally {
                 _isLoading.value = false
             }
@@ -301,14 +234,6 @@ class FridaViewModel : ViewModel() {
                 _isLoading.value = false
             }
         }
-    }
-
-    private fun cleanupDownloadedFile(file: File) {
-        try {
-            if (file.exists()) {
-                file.delete()
-            }
-        } catch (e: Exception) { }
     }
 
     override fun onCleared() {

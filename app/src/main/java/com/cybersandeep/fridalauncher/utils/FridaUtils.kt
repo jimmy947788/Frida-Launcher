@@ -1,291 +1,103 @@
 package com.cybersandeep.fridalauncher.utils
 
 import android.content.Context
+import android.net.Uri
 import android.os.Build
-import com.google.gson.Gson
-import com.google.gson.annotations.SerializedName
-import com.google.gson.stream.JsonReader
+import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import org.tukaani.xz.XZInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.TimeUnit
-import java.util.zip.ZipInputStream
 
 object FridaUtils {
-    private const val FRIDA_GITHUB_API = "https://api.github.com/repos/frida/frida/releases"
     const val FRIDA_BINARY_PATH = "/data/local/tmp/frida-server"
     private const val FRIDA_VERSION_FILE = "/data/local/tmp/frida-version.txt"
 
-    data class FridaRelease(
-        val version: String,
-        val releaseDate: String,
-        val assets: List<FridaAsset>
+    data class LocalFridaBinary(
+        val file: File,
+        val versionLabel: String
     )
 
-    data class FridaAsset(
-        val name: String,
-        val downloadUrl: String,
-        val architecture: String,
-        val size: Long
-    )
-
-    data class GithubRelease(
-        @SerializedName("tag_name") val tagName: String,
-        @SerializedName("published_at") val publishedAt: String,
-        @SerializedName("assets") val assets: List<GithubAsset>
-    )
-
-    data class GithubAsset(
-        @SerializedName("name") val name: String,
-        @SerializedName("browser_download_url") val browserDownloadUrl: String,
-        @SerializedName("size") val size: Long
-    )
-
-    suspend fun getAvailableFridaReleases(): List<FridaRelease> {
-        return withContext(Dispatchers.IO) {
-            try {
-                val client = OkHttpClient.Builder()
-                    .connectTimeout(30, TimeUnit.SECONDS)
-                    .readTimeout(30, TimeUnit.SECONDS)
-                    .build()
-
-                val request = Request.Builder()
-                    .url(FRIDA_GITHUB_API)
-                    .header("Accept", "application/vnd.github.v3+json")
-                    .build()
-
-                val releases = mutableListOf<FridaRelease>()
-                val gson = Gson()
-
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        return@withContext emptyList()
-                    }
-
-                    JsonReader(response.body?.charStream() ?: return@withContext emptyList()).use { reader ->
-                        reader.beginArray()
-
-                        while (reader.hasNext()) {
-                            val githubRelease = gson.fromJson<GithubRelease>(reader, GithubRelease::class.java)
-                            val fridaAssets = mutableListOf<FridaAsset>()
-
-                            for (asset in githubRelease.assets) {
-                                val name = asset.name
-                                if (name.startsWith("frida-server-") && (name.endsWith(".xz") || name.endsWith(".zip"))) {
-                                    val archPattern = "android-(arm|arm64|x86|x86_64)".toRegex()
-                                    val matchResult = archPattern.find(name)
-                                    val architecture = matchResult?.groupValues?.get(1) ?: "unknown"
-
-                                    fridaAssets.add(
-                                        FridaAsset(
-                                            name = name,
-                                            downloadUrl = asset.browserDownloadUrl,
-                                            architecture = architecture,
-                                            size = asset.size
-                                        )
-                                    )
-                                }
-                            }
-
-                            if (fridaAssets.isNotEmpty()) {
-                                releases.add(
-                                    FridaRelease(
-                                        version = githubRelease.tagName,
-                                        releaseDate = githubRelease.publishedAt.split("T")[0],
-                                        assets = fridaAssets
-                                    )
-                                )
-                            }
-                        }
-                        reader.endArray()
+    fun displayNameForUri(context: Context, uri: Uri): String {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) {
+                    val name = cursor.getString(index)
+                    if (!name.isNullOrBlank()) {
+                        return name
                     }
                 }
-                return@withContext releases
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "frida-server"
+    }
+
+    fun versionLabelFromFileName(name: String): String {
+        val match = Regex("""frida-server-(\d+\.\d+\.\d+)""").find(name)
+        val label = match?.groupValues?.get(1) ?: name
+        val cleaned = label.replace(Regex("[^A-Za-z0-9._+-]"), "_").take(80)
+        return cleaned.ifBlank { "local" }
+    }
+
+    suspend fun importLocalFridaFile(context: Context, uri: Uri, displayName: String): LocalFridaBinary {
+        return withContext(Dispatchers.IO) {
+            val outputFile = File(context.filesDir, "frida-server")
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(outputFile).use { output ->
+                        copyStream(input, output)
+                    }
+                } ?: throw IOException("Could not open the selected file")
+
+                if (outputFile.length() == 0L || !isElf(outputFile)) {
+                    throw IOException("Selected file is not an executable. Pick the frida-server binary itself.")
+                }
+
+                outputFile.setExecutable(true)
+                LocalFridaBinary(outputFile, versionLabelFromFileName(displayName))
             } catch (e: Exception) {
-                return@withContext emptyList()
+                if (outputFile.exists()) {
+                    outputFile.delete()
+                }
+                throw e
             }
         }
     }
 
-    suspend fun getFridaServerUrl(version: String, architecture: String): String? {
-        return withContext(Dispatchers.IO) {
-            try {
-                val releases = getAvailableFridaReleases()
-                val release = releases.find { it.version == version }
-
-                if (release != null) {
-                    val asset = release.assets.find { it.architecture == architecture }
-                    if (asset != null) {
-                        return@withContext asset.downloadUrl
-                    }
-
-                    val fallbackAsset = release.assets.find { it.name.contains("-android-$architecture") }
-                    if (fallbackAsset != null) {
-                        return@withContext fallbackAsset.downloadUrl
-                    }
-                }
-
-                return@withContext buildCustomVersionUrl(version, architecture)
-            } catch (e: Exception) {
-                return@withContext null
-            }
+    private fun copyStream(input: InputStream, output: OutputStream) {
+        val buffer = ByteArray(8192)
+        var bytesRead: Int
+        while (input.read(buffer).also { bytesRead = it } != -1) {
+            output.write(buffer, 0, bytesRead)
         }
     }
 
-    private suspend fun buildCustomVersionUrl(version: String, architecture: String): String? {
-        return withContext(Dispatchers.IO) {
-            try {
-                val fileName = "frida-server-$version-android-$architecture.xz"
-                val url = "https://github.com/frida/frida/releases/download/$version/$fileName"
+    private fun isElf(file: File): Boolean {
+        return startsWith(file, byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()))
+    }
 
-                val client = OkHttpClient.Builder()
-                    .followRedirects(true)
-                    .connectTimeout(10, TimeUnit.SECONDS)
-                    .build()
-
-                val request = Request.Builder()
-                    .url(url)
-                    .head()
-                    .build()
-
-                client.newCall(request).execute().use { response ->
-                    if (response.isSuccessful || response.code == 302) {
-                        return@withContext url
-                    } else {
-                        return@withContext null
-                    }
-                }
-            } catch (e: Exception) {
-                return@withContext null
-            }
+    private fun startsWith(file: File, magic: ByteArray): Boolean {
+        if (!file.exists() || file.length() < magic.size) {
+            return false
         }
-    }
-
-    fun isValidVersionFormat(version: String): Boolean {
-        val versionPattern = Regex("^\\d+\\.\\d+\\.\\d+(-[a-zA-Z0-9]+)?$")
-        return versionPattern.matches(version)
-    }
-
-    suspend fun getLatestFridaServerUrl(): String? {
-        return withContext(Dispatchers.IO) {
-            try {
-                val releases = getAvailableFridaReleases()
-                if (releases.isEmpty()) {
-                    return@withContext null
-                }
-
-                val latestRelease = releases.first()
-                val arch = getDeviceArchitecture()
-                val asset = latestRelease.assets.find { it.architecture == arch }
-
-                if (asset != null) {
-                    return@withContext asset.downloadUrl
-                }
-
-                val fallbackAsset = latestRelease.assets.find { it.name.contains("-android-$arch") }
-                if (fallbackAsset != null) {
-                    return@withContext fallbackAsset.downloadUrl
-                }
-
-                return@withContext null
-            } catch (e: Exception) {
-                return@withContext null
+        FileInputStream(file).use { input ->
+            val header = ByteArray(magic.size)
+            if (input.read(header) != magic.size) {
+                return false
             }
-        }
-    }
-
-    suspend fun downloadFridaServerFromUrl(context: Context, url: String): File? {
-        return withContext(Dispatchers.IO) {
-            try {
-                val client = OkHttpClient.Builder()
-                    .followRedirects(true)
-                    .connectTimeout(60, TimeUnit.SECONDS)
-                    .readTimeout(60, TimeUnit.SECONDS)
-                    .build()
-
-                val downloadRequest = Request.Builder().url(url).build()
-                val fridaFile = File(context.filesDir, "frida-server")
-
-                client.newCall(downloadRequest).execute().use { downloadResponse ->
-                    if (!downloadResponse.isSuccessful) {
-                        return@withContext null
-                    }
-
-                    downloadResponse.body?.let { responseBody ->
-                        if (url.endsWith(".xz")) {
-                            val compressedFile = File(context.filesDir, "frida-server.xz")
-
-                            FileOutputStream(compressedFile).use { output ->
-                                responseBody.byteStream().use { input ->
-                                    val buffer = ByteArray(8192)
-                                    var bytesRead: Int
-                                    while (input.read(buffer).also { bytesRead = it } != -1) {
-                                        output.write(buffer, 0, bytesRead)
-                                    }
-                                }
-                            }
-
-                            try {
-                                XZInputStream(FileInputStream(compressedFile)).use { xzInputStream ->
-                                    FileOutputStream(fridaFile).use { output ->
-                                        val buffer = ByteArray(8192)
-                                        var bytesRead: Int
-                                        while (xzInputStream.read(buffer).also { bytesRead = it } != -1) {
-                                            output.write(buffer, 0, bytesRead)
-                                        }
-                                    }
-                                }
-                                compressedFile.delete()
-                            } catch (e: Exception) {
-                                compressedFile.delete()
-                                if (fridaFile.exists()) {
-                                    fridaFile.delete()
-                                }
-                                throw IOException("Failed to decompress Frida server XZ file", e)
-                            }
-                        } else if (url.endsWith(".zip")) {
-                            ZipInputStream(responseBody.byteStream()).use { zipStream ->
-                                var entry = zipStream.nextEntry
-                                while (entry != null) {
-                                    if (entry.name.contains("frida-server")) {
-                                        FileOutputStream(fridaFile).use { output ->
-                                            val buffer = ByteArray(8192)
-                                            var bytesRead: Int
-                                            while (zipStream.read(buffer).also { bytesRead = it } != -1) {
-                                                output.write(buffer, 0, bytesRead)
-                                            }
-                                        }
-                                        break
-                                    }
-                                    zipStream.closeEntry()
-                                    entry = zipStream.nextEntry
-                                }
-                            }
-                        } else {
-                            FileOutputStream(fridaFile).use { output ->
-                                responseBody.byteStream().use { input ->
-                                    val buffer = ByteArray(8192)
-                                    var bytesRead: Int
-                                    while (input.read(buffer).also { bytesRead = it } != -1) {
-                                        output.write(buffer, 0, bytesRead)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                fridaFile.setExecutable(true)
-                return@withContext fridaFile
-            } catch (e: Exception) {
-                return@withContext null
-            }
+            return header.contentEquals(magic)
         }
     }
 
@@ -301,16 +113,23 @@ object FridaUtils {
 
     suspend fun installFridaServer(fridaFile: File, version: String): Boolean {
         return withContext(Dispatchers.IO) {
-            try {
-                executeSuCommand("cp ${fridaFile.absolutePath} $FRIDA_BINARY_PATH")
-                executeSuCommand("chmod 755 $FRIDA_BINARY_PATH")
-                saveInstalledVersion(version)
-
-                val isInstalled = isFridaServerInstalled()
-                return@withContext isInstalled
-            } catch (e: Exception) {
-                return@withContext false
+            val copied = runSu(
+                "cat > $FRIDA_BINARY_PATH && chmod 755 $FRIDA_BINARY_PATH",
+                fridaFile
+            )
+            if (copied.exitCode != 0) {
+                throw IOException(describeSuFailure(copied))
             }
+
+            val saved = runSu("printf '%s\\n' '$version' > $FRIDA_VERSION_FILE")
+            if (saved.exitCode != 0) {
+                throw IOException(describeSuFailure(saved))
+            }
+
+            if (!isFridaServerInstalled()) {
+                throw IOException("su finished, but $FRIDA_BINARY_PATH is still missing")
+            }
+            true
         }
     }
 
@@ -351,25 +170,27 @@ object FridaUtils {
 
     suspend fun startFridaServerWithFlags(flags: String): Boolean {
         return withContext(Dispatchers.IO) {
-            try {
-                if (isFridaServerRunning()) {
-                    return@withContext true
-                }
-
-                val command = if (flags.isBlank()) {
-                    "nohup $FRIDA_BINARY_PATH > /dev/null 2>&1 &"
-                } else {
-                    "nohup $FRIDA_BINARY_PATH $flags > /dev/null 2>&1 &"
-                }
-
-                executeSuCommand(command)
-                Thread.sleep(1500)
-
-                val isRunning = isFridaServerRunning()
-                return@withContext isRunning
-            } catch (e: Exception) {
-                return@withContext false
+            if (isFridaServerRunning()) {
+                return@withContext true
             }
+
+            val extra = flags.replace(Regex("""(^|\s)(-D|--daemonize)(?=\s|$)"""), " ").trim()
+            val flagPart = if (extra.isBlank()) "" else " $extra"
+            // Keep BOOTCLASSPATH. Only drop the zygote sockets; frida aborts without
+            // the classpath, and system_server crashes if those sockets are inherited.
+            val command = "env -u ANDROID_SOCKET_zygote -u ANDROID_SOCKET_usap_pool_primary " +
+                "-u ANDROID_SOCKET_usap_pool_secondary " +
+                "$FRIDA_BINARY_PATH -D$flagPart"
+            val result = runSu(command)
+            if (result.exitCode != 0) {
+                throw IOException(result.output.ifBlank { "su exited ${result.exitCode}" })
+            }
+
+            Thread.sleep(500)
+            if (!isFridaServerRunning()) {
+                throw IOException(result.output.ifBlank { "frida-server exited immediately" })
+            }
+            true
         }
     }
 
@@ -411,62 +232,83 @@ object FridaUtils {
         }
     }
 
-    private var suProcess: Process? = null
-    private var suOutputStream: java.io.OutputStream? = null
-
-    fun getSuProcess(): Pair<Process, java.io.OutputStream>? {
-        if (suProcess == null || suOutputStream == null) {
-            try {
-                val process = Runtime.getRuntime().exec("su")
-                val outputStream = process.outputStream
-                suProcess = process
-                suOutputStream = outputStream
-            } catch (e: Exception) {
-                return null
-            }
-        }
-        return Pair(suProcess!!, suOutputStream!!)
-    }
+    private data class SuResult(val exitCode: Int, val output: String)
 
     fun closeSuProcess() {
-        try {
-            suOutputStream?.let {
-                it.write("exit\n".toByteArray())
-                it.flush()
-                it.close()
-            }
-            suProcess?.destroy()
-            suProcess = null
-            suOutputStream = null
-        } catch (e: Exception) { }
     }
 
     fun executeSuCommand(command: String): String {
-        if (!isRootAvailable()) {
-            return ""
+        return try {
+            runSu(command).output
+        } catch (e: Exception) {
+            e.message ?: ""
+        }
+    }
+
+    private fun runSu(command: String, stdinFile: File? = null): SuResult {
+        val process = try {
+            ProcessBuilder(listOf("/system/bin/su", "-c", command))
+                .redirectErrorStream(true)
+                .start()
+        } catch (e: IOException) {
+            throw IOException(
+                "SukiSU is hiding su from this app. Open SukiSU, allow Frida Launcher, then tap Install again.",
+                e
+            )
         }
 
-        val suProcessPair = getSuProcess() ?: return ""
-        val (process, outputStream) = suProcessPair
+        val outputBuffer = StringBuilder()
+        val reader = Thread {
+            try {
+                process.inputStream.bufferedReader().use { reader ->
+                    outputBuffer.append(reader.readText())
+                }
+            } catch (e: Exception) {
+            }
+        }
+        reader.start()
 
         try {
-            outputStream.write("$command\n".toByteArray())
-            outputStream.flush()
-            Thread.sleep(500)
-
-            val inputStream = process.inputStream
-            val available = inputStream.available()
-            val buffer = ByteArray(if (available > 0) available else 1024)
-            val output = StringBuilder()
-
-            while (inputStream.available() > 0 && inputStream.read(buffer) != -1) {
-                output.append(String(buffer))
+            if (stdinFile != null) {
+                FileInputStream(stdinFile).use { input ->
+                    process.outputStream.use { output ->
+                        copyStream(input, output)
+                    }
+                }
+            } else {
+                process.outputStream.close()
             }
-
-            return output.toString()
-        } catch (e: Exception) {
-            return ""
+        } catch (e: IOException) {
+            process.destroy()
+            throw e
         }
+
+        val finished = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            process.waitFor(60, TimeUnit.SECONDS)
+        } else {
+            process.waitFor()
+            true
+        }
+        reader.join(1000)
+        val output = outputBuffer.toString()
+        if (!finished) {
+            process.destroy()
+            throw IOException("su timed out. If SukiSU is asking for permission, allow Frida Launcher and try again.")
+        }
+        return SuResult(process.exitValue(), output.trim())
+    }
+
+    private fun describeSuFailure(result: SuResult): String {
+        val output = result.output
+        if (
+            output.contains("not found", ignoreCase = true) ||
+            output.contains("No such file", ignoreCase = true) ||
+            output.contains("Permission denied", ignoreCase = true) ||
+            output.isBlank()
+        ) {
+            return "SukiSU is hiding su from this app. Open SukiSU, allow Frida Launcher, then tap Install again."
+        }
+        return "su failed (${result.exitCode}): $output"
     }
 
     suspend fun isFridaServerInstalled(): Boolean {
@@ -528,10 +370,8 @@ object FridaUtils {
 
     fun isRootAvailable(): Boolean {
         return try {
-            val process = Runtime.getRuntime().exec("su -c id")
-            val exitValue = process.waitFor()
-            val output = process.inputStream.bufferedReader().readText()
-            exitValue == 0 && output.contains("uid=0")
+            val result = runSu("id")
+            result.exitCode == 0 && result.output.contains("uid=0")
         } catch (e: Exception) {
             false
         }

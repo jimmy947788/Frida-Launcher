@@ -147,55 +147,65 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="⬇️ Version Selection"
+                        android:text="📁 Local Binary"
                         android:textAppearance="@style/TextAppearance.FridaLauncher.Subtitle" />
 
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="16dp"
-                        android:text="Select a Frida server version or enter custom:"
+                        android:text="Choose the frida-server executable already on this device."
                         android:textAppearance="@style/TextAppearance.FridaLauncher.Body" />
-                            
-                    <Spinner
-                        android:id="@+id/versionSpinner"
+
+                    <TextView
+                        android:id="@+id/selectedFileTextView"
                         android:layout_width="match_parent"
-                        android:layout_height="56dp"
+                        android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
-                        android:layout_marginBottom="16dp"
-                        android:background="@drawable/spinner_background"
-                        android:dropDownWidth="match_parent"
-                        android:paddingStart="16dp"
-                        android:paddingEnd="16dp"
-                        android:popupBackground="@color/surface"
-                        android:spinnerMode="dropdown" />
+                        android:text="No file selected"
+                        android:textAppearance="@style/TextAppearance.FridaLauncher.Body"
+                        android:textColor="@color/blue_primary" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:layout_marginTop="16dp"
                         android:orientation="horizontal">
-                        
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/chooseFileButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:layout_marginEnd="8dp"
+                            style="@style/Widget.FridaLauncher.Button.Refresh"
+                            android:text="Choose file"
+                            android:maxLines="1"
+                            android:ellipsize="end"
+                            app:icon="@android:drawable/ic_menu_add" />
+
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/installButton"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:layout_marginEnd="8dp"
                             style="@style/Widget.FridaLauncher.Button.Install"
                             android:text="Install"
-                            app:icon="@android:drawable/stat_sys_download" />
-                            
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/refreshButton"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            style="@style/Widget.FridaLauncher.Button.Refresh"
-                            android:text="Refresh"
                             android:maxLines="1"
                             android:ellipsize="end"
-                            app:icon="@android:drawable/ic_popup_sync" />
+                            app:icon="@android:drawable/ic_menu_save" />
                     </LinearLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/refreshButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        style="@style/Widget.FridaLauncher.Button.Refresh"
+                        android:text="Refresh"
+                        android:maxLines="1"
+                        android:ellipsize="end"
+                        app:icon="@android:drawable/ic_popup_sync" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
@@ -352,31 +362,24 @@
                         android:background="@drawable/terminal_background"
                         android:minHeight="200dp">
 
-                        <HorizontalScrollView
+                        <ScrollView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:fillViewport="true">
+                            android:minHeight="200dp"
+                            android:fillViewport="true"
+                            android:scrollbars="vertical"
+                            android:fadeScrollbars="false"
+                            android:scrollbarStyle="insideOverlay">
 
-                            <ScrollView
-                                android:layout_width="wrap_content"
+                            <TextView
+                                android:id="@+id/statusMessageTextView"
+                                android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:minHeight="200dp"
-                                android:fillViewport="true"
-                                android:scrollbars="vertical"
-                                android:fadeScrollbars="false"
-                                android:scrollbarStyle="insideOverlay">
-
-                                <TextView
-                                    android:id="@+id/statusMessageTextView"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:padding="16dp"
-                                    android:scrollbars="vertical|horizontal"
-                                    android:text="Ready"
-                                    android:textIsSelectable="true"
-                                    android:textAppearance="@style/TextAppearance.FridaLauncher.Terminal" />
-                            </ScrollView>
-                        </HorizontalScrollView>
+                                android:padding="16dp"
+                                android:text="Ready"
+                                android:textIsSelectable="true"
+                                android:textAppearance="@style/TextAppearance.FridaLauncher.Terminal" />
+                        </ScrollView>
                     </FrameLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>

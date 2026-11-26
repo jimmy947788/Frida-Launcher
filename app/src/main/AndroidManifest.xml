@@ -2,8 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <uses-permission android:name="android.permission.INTERNET" />
-
     <!-- Remove permission that's not required -->
     <permission
         android:name="com.cybersandeep.fridalauncher.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"

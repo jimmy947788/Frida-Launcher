@@ -8,13 +8,12 @@ import android.os.Bundle
 import android.text.method.ScrollingMovementMethod
 import android.view.View
 import android.view.ViewGroup
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -32,6 +31,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private val viewModel: FridaViewModel by viewModels()
     private var rootBannerAdded = false
+
+    private val pickFridaFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) {
+            return@registerForActivityResult
+        }
+        val displayName = FridaUtils.displayNameForUri(this, uri)
+        viewModel.setPendingLocalFile(uri, displayName)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,7 +63,6 @@ class MainActivity : AppCompatActivity() {
         setupObservers()
         setupAboutSection()
         viewModel.checkStatus()
-        viewModel.loadAvailableReleases()
     }
 
     private fun setupAboutSection() {
@@ -129,11 +135,14 @@ class MainActivity : AppCompatActivity() {
         val deviceArch = FridaUtils.getDeviceArchitecture()
         binding.deviceInfoTextView.text = "Device: ${Build.MODEL} (${deviceArch})"
         binding.architectureTextView.visibility = View.GONE
+        binding.installButton.isEnabled = false
 
-        viewModel.setSelectedArchitecture(deviceArch)
+        binding.chooseFileButton.setOnClickListener {
+            pickFridaFile.launch(arrayOf("*/*"))
+        }
 
         binding.installButton.setOnClickListener {
-            viewModel.downloadAndInstallFridaServer(this)
+            viewModel.installPendingLocalFile(this)
         }
 
         binding.startButton.setOnClickListener {
@@ -166,7 +175,6 @@ class MainActivity : AppCompatActivity() {
 
         binding.refreshButton.setOnClickListener {
             viewModel.checkStatus()
-            viewModel.loadAvailableReleases()
         }
 
         binding.copyLogsButton.setOnClickListener {
@@ -273,9 +281,9 @@ class MainActivity : AppCompatActivity() {
         viewModel.isLoading.observe(this, Observer { isLoading ->
             binding.loadingOverlay.visibility = if (isLoading) View.VISIBLE else View.GONE
 
-            binding.installButton.isEnabled = !isLoading
+            binding.chooseFileButton.isEnabled = !isLoading
+            binding.installButton.isEnabled = !isLoading && viewModel.hasPendingLocalFile()
             binding.refreshButton.isEnabled = !isLoading
-            binding.versionSpinner.isEnabled = !isLoading
             binding.copyLogsButton.isEnabled = !isLoading
             binding.clearLogsButton.isEnabled = !isLoading
             binding.uninstallButton.isEnabled = !isLoading
@@ -299,6 +307,14 @@ class MainActivity : AppCompatActivity() {
 
             binding.statusMessageTextView.append("\n[$timestamp] $message")
 
+            if (message.contains("SukiSU")) {
+                com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                    .setTitle("Root access needed")
+                    .setMessage(message)
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+
             binding.statusMessageTextView.post {
                 try {
                     val parent = binding.statusMessageTextView.parent
@@ -315,6 +331,7 @@ class MainActivity : AppCompatActivity() {
                     showRootRequiredBanner()
 
                     binding.installButton.isEnabled = false
+                    binding.chooseFileButton.isEnabled = false
                     binding.startButton.isEnabled = false
                     binding.stopButton.isEnabled = false
                     binding.uninstallButton.isEnabled = false
@@ -395,68 +412,11 @@ class MainActivity : AppCompatActivity() {
             binding.versionTextView.text = spannable
         })
 
-        viewModel.availableReleases.observe(this, Observer { releases ->
-            if (releases.isNotEmpty()) {
-                val versionItems = releases.map {
-                    "Version: ${it.version}\nDate: ${it.releaseDate}"
-                }.toMutableList()
-                versionItems.add("⚙️ Custom Version...\nEnter any Frida version")
-
-                val versionAdapter = ArrayAdapter(this, R.layout.spinner_item, versionItems.toTypedArray())
-                versionAdapter.setDropDownViewResource(R.layout.spinner_dropdown_item)
-                binding.versionSpinner.adapter = versionAdapter
-
-                binding.versionSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                    override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                        if (position == versionItems.size - 1) {
-                            showCustomVersionDialog()
-                        } else {
-                            val selectedVersion = releases[position].version
-                            viewModel.setSelectedVersion(selectedVersion)
-                        }
-                    }
-
-                    override fun onNothingSelected(parent: AdapterView<*>?) { }
-                }
+        viewModel.selectedFileLabel.observe(this, Observer { label ->
+            binding.selectedFileTextView.text = label
+            if (viewModel.isLoading.value != true) {
+                binding.installButton.isEnabled = viewModel.hasPendingLocalFile()
             }
         })
-    }
-
-    private fun showCustomVersionDialog() {
-        val dialogView = layoutInflater.inflate(R.layout.dialog_custom_version, null)
-
-        val editText = dialogView.findViewById<com.google.android.material.textfield.TextInputEditText>(R.id.versionEditText)
-        val hintText = dialogView.findViewById<TextView>(R.id.versionHintText)
-
-        hintText?.text = "Enter version (e.g., 16.7.19, 16.5.9)"
-
-        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-            .setTitle("Enter Custom Frida Version")
-            .setView(dialogView)
-            .setPositiveButton("Set Version", null)
-            .setNegativeButton("Cancel") { d, _ ->
-                binding.versionSpinner.setSelection(0)
-                d.dismiss()
-            }
-            .create()
-
-        dialog.show()
-
-        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val customVersion = editText.text.toString().trim()
-            if (customVersion.isEmpty()) {
-                Toast.makeText(this, "Please enter a version number", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-
-            if (!FridaUtils.isValidVersionFormat(customVersion)) {
-                Toast.makeText(this, "Invalid version format. Use format like: 16.5.9", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-
-            viewModel.setCustomVersion(customVersion)
-            Toast.makeText(this, "Custom version set: $customVersion", Toast.LENGTH_SHORT).show()
-            dialog.dismiss()
-        }
     }
 }
