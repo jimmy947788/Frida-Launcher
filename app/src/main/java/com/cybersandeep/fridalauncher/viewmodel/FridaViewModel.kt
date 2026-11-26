@@ -1,15 +1,16 @@
 package com.cybersandeep.fridalauncher.viewmodel
 
+import android.app.Application
 import android.content.Context
 import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.cybersandeep.fridalauncher.utils.FridaUtils
 import kotlinx.coroutines.launch
 
-class FridaViewModel : ViewModel() {
+class FridaViewModel(application: Application) : AndroidViewModel(application) {
 
     enum class RootStatus {
         UNKNOWN,
@@ -39,6 +40,9 @@ class FridaViewModel : ViewModel() {
     private val _lastCustomFlags = MutableLiveData<String>()
     val lastCustomFlags: LiveData<String> = _lastCustomFlags
 
+    private val preferences =
+        application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
     private var pendingFileUri: Uri? = null
     private var pendingFileName: String? = null
 
@@ -52,6 +56,7 @@ class FridaViewModel : ViewModel() {
         _rootAccessStatus.value = RootStatus.UNKNOWN
         _installedVersion.value = "Unknown"
         _selectedFileLabel.value = "No file selected"
+        _lastCustomFlags.value = preferences.getString(KEY_LAST_CUSTOM_FLAGS, "").orEmpty()
     }
 
     fun checkStatus() {
@@ -165,6 +170,7 @@ class FridaViewModel : ViewModel() {
     fun startFridaServerWithCustomFlags(flags: String) {
         val sanitizedFlags = sanitizeFlags(flags)
         _lastCustomFlags.value = sanitizedFlags
+        preferences.edit().putString(KEY_LAST_CUSTOM_FLAGS, sanitizedFlags).apply()
 
         viewModelScope.launch {
             _isLoading.value = true
@@ -239,5 +245,10 @@ class FridaViewModel : ViewModel() {
     override fun onCleared() {
         super.onCleared()
         FridaUtils.closeSuProcess()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "frida_launcher"
+        private const val KEY_LAST_CUSTOM_FLAGS = "last_custom_flags"
     }
 }
